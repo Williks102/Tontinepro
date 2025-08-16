@@ -1,0 +1,424 @@
+// prisma/schema.prisma
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  
+}
+
+// ===== AUTHENTIFICATION =====
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}
+
+// ===== UTILISATEURS =====
+model User {
+  id                String         @id @default(cuid())
+  nom               String
+  prenom            String
+  email             String?        @unique // Email optionnel
+  phone             String?        @unique // Téléphone optionnel
+  dateNaissance     DateTime
+  photo             String?        // URL de la photo prise en direct
+  pieceIdentite     String?        // URL de la pièce d'identité
+  videoVerification String?        // URL de la vidéo de confirmation
+  formule           FormuleType
+  status            UserStatus     @default(PENDING_VERIFICATION)
+  parrainCode       String?        @unique // Code unique généré automatiquement
+  parrainedBy       String?        // ID du parrain
+  isAdmin           Boolean        @default(false)
+  isExternalParrain Boolean        @default(false) // Parrain externe (non participant)
+  emailVerified     DateTime?
+  acceptedTerms     Boolean        @default(false)
+  acceptedLegal     Boolean        @default(false)
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+  
+  // Relations
+  accounts          Account[]
+  sessions          Session[]
+  bulleMembers      BulleMember[]
+  transactions      Transaction[]
+  parrainages       Parrainage[]   @relation("ParrainFilleul")
+  filleuls          Parrainage[]   @relation("FilleulParrain") 
+  parrain           User?          @relation("UserParrain", fields: [parrainedBy], references: [id])
+  filleulsDirects   User[]         @relation("UserParrain") // Relation inverse pour les filleuls directs
+  notifications     Notification[]
+  chatMessages      ChatMessage[]
+  festeParticipants FeteParticipant[]
+  withdrawalRequests WithdrawalRequest[]
+
+  @@map("users")
+}
+
+// ===== FORMULES ET BULLES =====
+model Formule {
+  id          String      @id @default(cuid())
+  type        FormuleType @unique
+  name        String      // "Mini Pro", "Pro", "Pro Max", "Pro Gold"
+  montant     Int         // Montant à payer
+  gain        Int         // Gain à recevoir
+  isActive    Boolean     @default(true)
+  isAdminOnly Boolean     @default(false) // Pro Max et Pro Gold
+  maxBulles   Int         @default(15)    // Nombre max de bulles par formule
+  amendeRetard Int        // Amende en cas de retard
+  description String?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  @@map("formules")
+}
+
+model Bulle {
+  id           String       @id @default(cuid())
+  name         String       // "Mini Pro - Bulle 1"
+  formule      FormuleType
+  memberCount  Int          @default(0)
+  maxMembers   Int          @default(20)
+  currentCycle Int          @default(1)
+  status       BulleStatus  @default(FILLING)
+  startDate    DateTime?    // Date de début du premier cycle
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+  
+  // Relations
+  members      BulleMember[]
+  cycles       BulleCycle[]
+
+  @@map("bulles")
+}
+
+model BulleMember {
+  id           String   @id @default(cuid())
+  userId       String
+  bulleId      String
+  position     Int      // Position dans la bulle (1 à 20)
+  hasReceived  Boolean  @default(false)
+  totalPaid    Int      @default(0) // Montant total payé
+  isCurrentBeneficiary Boolean @default(false)
+  joinedAt     DateTime @default(now())
+  
+  // Relations
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bulle        Bulle    @relation(fields: [bulleId], references: [id], onDelete: Cascade)
+  payments     BullePayment[]
+  
+  @@unique([userId, bulleId])
+  @@map("bulle_members")
+}
+
+model BulleCycle {
+  id           String      @id @default(cuid())
+  bulleId      String
+  cycleNumber  Int
+  beneficiaryId String?    // ID du bénéficiaire
+  targetAmount Int         // Montant total à atteindre
+  currentAmount Int        @default(0) // Montant actuellement collecté
+  status       CycleStatus @default(PENDING)
+  startDate    DateTime    @default(now())
+  endDate      DateTime    // Date limite (10 jours)
+  completedAt  DateTime?
+  
+  // Relations
+  bulle        Bulle       @relation(fields: [bulleId], references: [id], onDelete: Cascade)
+  payments     BullePayment[]
+  
+  @@unique([bulleId, cycleNumber])
+  @@map("bulle_cycles")
+}
+
+model BullePayment {
+  id           String            @id @default(cuid())
+  memberId     String
+  cycleId      String
+  amount       Int
+  status       TransactionStatus @default(PENDING)
+  paymentMethod PaymentMethod
+  reference    String            @unique
+  createdAt    DateTime          @default(now())
+  completedAt  DateTime?
+  
+  // Relations
+  member       BulleMember       @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  cycle        BulleCycle        @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+
+  @@map("bulle_payments")
+}
+
+// ===== TRANSACTIONS =====
+model Transaction {
+  id          String            @id @default(cuid())
+  userId      String
+  amount      Int
+  type        TransactionType
+  method      PaymentMethod
+  status      TransactionStatus @default(PENDING)
+  reference   String            @unique
+  description String?
+  bulleId     String?
+  cycleId     String?
+  metadata    Json?             // Données additionnelles (réponse API paiement, etc.)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+  
+  // Relations
+  user        User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("transactions")
+}
+
+// ===== PARRAINAGE =====
+model Parrainage {
+  id         String      @id @default(cuid())
+  parrainId  String
+  filleulId  String
+  formule    FormuleType
+  gain       Int         // Gain du parrain pour ce filleul
+  isPaid     Boolean     @default(false)
+  isActive   Boolean     @default(true)
+  createdAt  DateTime    @default(now())
+  paidAt     DateTime?
+  
+  // Relations
+  parrain    User        @relation("ParrainFilleul", fields: [parrainId], references: [id], onDelete: Cascade)
+  filleul    User        @relation("FilleulParrain", fields: [filleulId], references: [id], onDelete: Cascade)
+  
+  @@unique([parrainId, filleulId])
+  @@map("parrainages")
+}
+
+model ParrainageBonus {
+  id         String   @id @default(cuid())
+  parrainId  String
+  bonusType  String   // "10_FILLEULS", "SPECIAL_PROMOTION", etc.
+  amount     Int
+  isPaid     Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  paidAt     DateTime?
+
+  @@map("parrainage_bonus")
+}
+
+model WithdrawalRequest {
+  id        String            @id @default(cuid())
+  userId    String
+  amount    Int
+  status    TransactionStatus @default(PENDING)
+  method    String            // "MOBILE_MONEY", "BANK_TRANSFER"
+  details   Json              // Détails du compte (numéro, nom banque, etc.)
+  createdAt DateTime          @default(now())
+  processedAt DateTime?
+  
+  // Relations
+  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("withdrawal_requests")
+}
+
+// ===== NOTIFICATIONS =====
+model Notification {
+  id        String             @id @default(cuid())
+  userId    String
+  title     String
+  message   String
+  type      NotificationType
+  isRead    Boolean            @default(false)
+  metadata  Json?              // Données supplémentaires
+  createdAt DateTime           @default(now())
+  
+  // Relations
+  user      User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("notifications")
+}
+
+// ===== CHAT SUPPORT =====
+model ChatMessage {
+  id        String      @id @default(cuid())
+  userId    String?
+  message   String
+  type      MessageType @default(USER)
+  isRead    Boolean     @default(false)
+  attachments Json?     // URLs de fichiers joints
+  createdAt DateTime    @default(now())
+  
+  // Relations
+  user      User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@map("chat_messages")
+}
+
+// ===== SYSTÈME FÊTE =====
+model FeteEvent {
+  id           String            @id @default(cuid())
+  name         String            // "Fête de Janvier 2024"
+  month        Int               // 1, 12, ou mois Tabaski
+  year         Int
+  price        Int               @default(4200)
+  isActive     Boolean           @default(false)
+  description  String?
+  colisDetails Json              // Détails du colis (poulet, riz, etc.)
+  createdAt    DateTime          @default(now())
+  
+  // Relations
+  participants FeteParticipant[]
+
+  @@unique([month, year])
+  @@map("fete_events")
+}
+
+model FeteParticipant {
+  id         String    @id @default(cuid())
+  userId     String
+  eventId    String
+  hasPaid    Boolean   @default(false)
+  pickupDate DateTime?
+  pickupLocation String?
+  createdAt  DateTime  @default(now())
+  
+  // Relations
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event      FeteEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  
+  @@unique([userId, eventId])
+  @@map("fete_participants")
+}
+
+// ===== ADMINISTRATION =====
+model SystemSettings {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  value     String
+  category  String?  // "PAYMENT", "NOTIFICATION", "GENERAL"
+  updatedAt DateTime @updatedAt
+
+  @@map("system_settings")
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  action    String   // "USER_CREATED", "PAYMENT_COMPLETED", etc.
+  entity    String   // "User", "Transaction", "Bulle"
+  entityId  String
+  details   Json?
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  @@map("audit_logs")
+}
+
+// ===== ENUMS =====
+enum FormuleType {
+  MINI        // 5 500 FCFA -> 100 000 FCFA
+  PRO         // 11 000 FCFA -> 200 000 FCFA
+  PROMAX      // 22 000 FCFA -> 400 000 FCFA (admin only)
+  GOLD        // 55 000 FCFA -> 1 000 000 FCFA (admin only)
+}
+
+enum UserStatus {
+  PENDING_VERIFICATION  // En attente de vérification
+  VERIFIED             // Vérifié mais pas encore actif
+  ACTIVE               // Actif et peut participer
+  SUSPENDED            // Suspendu temporairement
+  BLOCKED              // Bloqué définitivement
+}
+
+enum BulleStatus {
+  FILLING     // En cours de remplissage
+  ACTIVE      // Active (cycles en cours)
+  COMPLETED   // Terminée (tous ont reçu)
+  PAUSED      // Mise en pause
+  CANCELLED   // Annulée
+}
+
+enum CycleStatus {
+  PENDING     // En attente de démarrage
+  ACTIVE      // En cours
+  COMPLETED   // Terminé avec succès
+  OVERDUE     // En retard
+  CANCELLED   // Annulé
+}
+
+enum TransactionType {
+  BULLE_PAYMENT      // Paiement de cotisation bulle
+  FETE_PAYMENT       // Paiement fête
+  PARRAINAGE_BONUS   // Bonus de parrainage
+  WITHDRAWAL         // Retrait
+  PENALTY            // Pénalité/Amende
+  BULLE_RECEPTION    // Réception gain bulle
+}
+
+enum PaymentMethod {
+  FLUTTERWAVE
+  PAYSTACK
+  MOBILE_MONEY
+  BANK_TRANSFER
+  CASH
+}
+
+enum TransactionStatus {
+  PENDING     // En attente
+  PROCESSING  // En cours de traitement
+  COMPLETED   // Terminé avec succès
+  FAILED      // Échoué
+  CANCELLED   // Annulé
+  REFUNDED    // Remboursé
+}
+
+enum NotificationType {
+  PAYMENT_REMINDER    // Rappel de paiement
+  PAYMENT_RECEIVED    // Paiement reçu
+  TURN_NOTIFICATION   // C'est votre tour
+  BULLE_COMPLETED     // Bulle terminée
+  PARRAINAGE_BONUS    // Bonus de parrainage
+  SYSTEM_UPDATE       // Mise à jour système
+  PROMOTIONAL         // Promotionnel
+  FETE_AVAILABLE      // Fête disponible
+}
+
+enum MessageType {
+  USER      // Message utilisateur
+  SUPPORT   // Réponse support
+  SYSTEM    // Message système automatique
+}
